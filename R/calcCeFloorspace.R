@@ -1,7 +1,9 @@
 #' Calculates the buildings floor area
 #'
-#' Floor space per capita of the EDGE-B regions is disaggregated to countries with weights
-#' from the EDGE-B floor space regression (see \link{calcCeFloorspaceWeightsEDGEB}).
+#' Floor space per capita of the EDGE-B regions is disaggregated to countries with the relative floor space per
+#' capita from the EDGE-B floor space regression (see \link{calcCeFloorspaceWeightsEDGEB}), which includes the
+#' scenario-dependent change of the income elasticity. If a scenario defines a cap on the floor space per capita,
+#' it is applied to the countries after 2025 (see \link{toolDisaggregateCapped}).
 #' Before the first EDGE-B year, floor space per capita is backcast with the same regression:
 #' it is proportional to \code{gdppop^a * density^b} (residential) and \code{gdppop^a} (commercial),
 #' scaled to the first EDGE-B year of each country (see \link{toolBackcastByReference}).
@@ -24,15 +26,29 @@ calcCeFloorspace <- function(perCapita = FALSE, scenarios = "SSP2", collapse = T
   # Remove buildings total
   floorspace_pc <- floorspace_pc[, , "buildings", invert = TRUE]
 
-  # Disaggregate to countries with weights from the EDGE-B floor space regression
+  # Disaggregate to countries with the EDGE-B floor space regression and apply the scenario's cap
   scens <- getItems(floorspace_pc, dim = "scenario")
   floorspace_years <- getYears(floorspace_pc)
-  weights <- calcOutput("CeFloorspaceWeightsEDGEB", scenarios = scens, aggregate = FALSE)
+  relativeFloorspace <- calcOutput("CeFloorspaceWeightsEDGEB", scenarios = scens, aggregate = FALSE)
   pop <- calcOutput("CoPopulation", scenarios = scens, collapse = FALSE, aggregate = FALSE)[, floorspace_years]
-  pop_regional <- toolAggregate(pop, rel = mapping, from = "CountryCode", to = "RegionCodeEUR_ETP")
-  floorspace <- toolAggregate(floorspace_pc * pop_regional, rel = mapping, weight = weights[, floorspace_years],
-                              from = "RegionCodeEUR_ETP", to = "CountryCode")
-  floorspace_pc <- floorspace / pop
+
+  capStartYear <- 2025
+  params <- toolCeFloorspaceParams(scens)
+  cap <- params[, , c("floorspaceCap_residential", "floorspaceCap_commercial")]
+  getNames(cap) <- sub("floorspaceCap_", "", getNames(cap))
+  getSets(cap) <- c("region", "year", "scenario", "variable")
+
+  floorspace_pc <- toolDisaggregateCapped(
+    floorspace_pc,
+    rel = mapping,
+    from = "RegionCodeEUR_ETP",
+    to = "CountryCode",
+    weight = pop * relativeFloorspace[, floorspace_years],
+    pop = pop,
+    cap = cap,
+    speed = collapseDim(params[, , "speed"], dim = 3.2),
+    startYear = capStartYear
+  )
 
   # interpolate linearly to yearly data, optional smoothing uses spline anyways
   floorspace_years <- getYears(floorspace_pc, as.integer = TRUE)
@@ -42,10 +58,9 @@ calcCeFloorspace <- function(perCapita = FALSE, scenarios = "SSP2", collapse = T
     type = "linear"
   )
 
-  # backcast before the first EDGE-B year with the EDGE-B regression (weights per capita);
+  # backcast before the first EDGE-B year with the EDGE-B regression;
   # maxN = 1 joins continuously
-  backcastReference <- weights / calcOutput("CoPopulation", scenarios = scens, collapse = FALSE, aggregate = FALSE)
-  floorspace_pc <- toolBackcastByReference(floorspace_pc, ref = backcastReference, maxN = 1)
+  floorspace_pc <- toolBackcastByReference(floorspace_pc, ref = relativeFloorspace, maxN = 1)
 
   # enforce MFA naming convention
   getNames(floorspace_pc) <- gsub("commercial", "Commercial", getNames(floorspace_pc))
@@ -89,6 +104,8 @@ calcCeFloorspace <- function(perCapita = FALSE, scenarios = "SSP2", collapse = T
   smooth_suffix <- if (smooth) " and spline smoothed." else "."
   description <- paste0(
     "Floor area ", if (perCapita) "per capita " else "", "calculated from EDGE-B. ",
+    "EDGE-B regions are disaggregated to countries with the EDGE-B floor space regression, ",
+    "including the scenario-dependent income elasticity and floor space cap. ",
     "Data pre-1990 is backcast with the EDGE-B floor space regression on GDP per capita and population density. ",
     "Interpolated linearly to yearly data",
     smooth_suffix
